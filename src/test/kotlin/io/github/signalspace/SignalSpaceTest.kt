@@ -49,4 +49,36 @@ class SignalSpaceTest {
         }
         assertTrue(error.message!!.contains("unknown endpoint"))
     }
+
+    @Test
+    fun rejectsSilentDirectAuthorityEscalation() {
+        val document = decodeDocument(fixtures.resolve("agent_doc_supervisor.json").readText())
+        val broken = document.copy(
+            graph = document.graph.copy(
+                nodes = document.graph.nodes.map { node ->
+                    if (node.id == "agent.perceptron") {
+                        node.copy(
+                            decision = node.decision!!.copy(
+                                proposedIntents =
+                                    node.decision.proposedIntents.mapIndexed { index, intent ->
+                                        if (index == 0) {
+                                            intent.copy(authority = AuthorityLevel.Direct)
+                                        } else {
+                                            intent
+                                        }
+                                    },
+                            ),
+                        )
+                    } else {
+                        node
+                    }
+                },
+            ),
+        )
+
+        val error = assertFailsWith<SignalSpaceValidationException> {
+            validateDocument(broken)
+        }
+        assertTrue(error.message!!.contains("direct authority"))
+    }
 }

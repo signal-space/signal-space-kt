@@ -233,6 +233,13 @@ public fun validateDocument(document: SignalSpaceDocument): SignalSpaceDocument 
                 "trainable lifecycle advertised without decision capability: ${node.id}",
             )
         }
+        node.decision?.proposedIntents?.forEach { intent ->
+            if (intent.authority == AuthorityLevel.Direct && !grantsDirectAuthority(node, intent)) {
+                throw SignalSpaceValidationException(
+                    "proposed intent upgrades to direct authority: ${intent.id}",
+                )
+            }
+        }
     }
 
     val edgeIds = mutableSetOf<String>()
@@ -247,3 +254,8 @@ public fun validateDocument(document: SignalSpaceDocument): SignalSpaceDocument 
 
     return document
 }
+
+private fun grantsDirectAuthority(node: SignalNode, intent: SurfaceIntent): Boolean =
+    node.authority.default == AuthorityLevel.Direct ||
+        node.authority.byIntent[intent.type] == AuthorityLevel.Direct ||
+        node.decision?.authority == AuthorityLevel.Direct
