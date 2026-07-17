@@ -6,7 +6,8 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 
-public const val SPEC_VERSION: String = "0.1.0"
+public const val SPEC_VERSION: String = "0.4.0"
+public val SUPPORTED_VERSIONS: List<String> = listOf("0.2.0", "0.3.0", "0.4.0")
 
 public enum class AuthorityLevel {
     @SerialName("local")
@@ -53,6 +54,127 @@ public enum class NodeFamily {
     Output,
 }
 
+public enum class PortDirection {
+    @SerialName("in")
+    In,
+
+    @SerialName("out")
+    Out,
+}
+
+public enum class PortDtype {
+    @SerialName("scalar")
+    Scalar,
+
+    @SerialName("vector")
+    Vector,
+
+    @SerialName("event")
+    Event,
+
+    @SerialName("window")
+    Window,
+
+    @SerialName("decision")
+    Decision,
+
+    @SerialName("label")
+    Label,
+}
+
+public enum class IoDirection {
+    @SerialName("ingress")
+    Ingress,
+
+    @SerialName("egress")
+    Egress,
+}
+
+public enum class IoTransport {
+    @SerialName("webhook")
+    Webhook,
+
+    @SerialName("websocket")
+    Websocket,
+
+    @SerialName("file_tail")
+    FileTail,
+
+    @SerialName("timer")
+    Timer,
+
+    @SerialName("stdin_jsonl")
+    StdinJsonl,
+
+    @SerialName("exec")
+    Exec,
+
+    @SerialName("notify")
+    Notify,
+
+    @SerialName("mcp")
+    Mcp,
+}
+
+@Serializable
+public data class StateTransition(
+    val from: String,
+    val event: String,
+    val to: String,
+)
+
+@Serializable
+public data class StateChart(
+    val states: List<String> = emptyList(),
+    val initial: String,
+    val current: String? = null,
+    val transitions: List<StateTransition> = emptyList(),
+) {
+    public fun containsState(state: String): Boolean = state in states
+
+    public fun transition(from: String, event: String): String? =
+        transitions.firstOrNull { it.from == from && it.event == event }?.to
+
+    public fun effectiveCurrent(): String = current ?: initial
+}
+
+@Serializable
+public data class PortSpec(
+    val id: String,
+    val direction: PortDirection,
+    val dtype: PortDtype,
+    val name: String? = null,
+    val required: Boolean = false,
+)
+
+@Serializable
+public data class StreamTelemetry(
+    @SerialName("rate_hz")
+    val rateHz: Double? = null,
+    @SerialName("latency_ms")
+    val latencyMs: Double? = null,
+    @SerialName("freshness_ms")
+    val freshnessMs: Double? = null,
+    @SerialName("last_value_preview")
+    val lastValuePreview: JsonElement? = null,
+    @SerialName("distribution_hint")
+    val distributionHint: JsonElement? = null,
+    @SerialName("missing_data")
+    val missingData: Boolean = false,
+)
+
+@Serializable
+public data class IoBinding(
+    val direction: IoDirection,
+    val transport: IoTransport,
+    val endpoint: String? = null,
+    val format: String? = null,
+    @SerialName("schema_ref")
+    val schemaRef: String? = null,
+    @SerialName("auth_ref")
+    val authRef: String? = null,
+)
+
 @Serializable
 public data class SignalSpaceDocument(
     @SerialName("schema_version")
@@ -73,6 +195,8 @@ public data class SignalGraph(
     @SerialName("allowed_intents")
     val allowedIntents: List<String> = emptyList(),
     val authority: Authority,
+    val category: String? = null,
+    val tags: List<String> = emptyList(),
 )
 
 @Serializable
@@ -88,6 +212,11 @@ public data class SignalNode(
     val allowedModules: List<String> = emptyList(),
     @SerialName("allowed_intents")
     val allowedIntents: List<String> = emptyList(),
+    @SerialName("state_chart")
+    val stateChart: StateChart? = null,
+    val ports: List<PortSpec> = emptyList(),
+    @SerialName("io_binding")
+    val ioBinding: IoBinding? = null,
 )
 
 @Serializable
@@ -114,6 +243,12 @@ public data class SignalEdge(
     @SerialName("to")
     val toNode: String,
     val label: String? = null,
+    @SerialName("from_port")
+    val fromPort: String? = null,
+    @SerialName("to_port")
+    val toPort: String? = null,
+    @SerialName("stream_telemetry")
+    val streamTelemetry: StreamTelemetry? = null,
 )
 
 @Serializable
@@ -211,13 +346,13 @@ public fun encodeDocument(document: SignalSpaceDocument): String =
     json.encodeToString(SignalSpaceDocument.serializer(), document)
 
 public fun validateDocument(document: SignalSpaceDocument): SignalSpaceDocument {
-    if (document.schemaVersion != SPEC_VERSION) {
+    if (document.schemaVersion !in SUPPORTED_VERSIONS) {
         throw SignalSpaceValidationException("unsupported spec version: ${document.schemaVersion}")
     }
 
-    val nodeIds = mutableSetOf<String>()
+    val nodesById = mutableMapOf<String, SignalNode>()
     document.graph.nodes.forEach { node ->
-        if (!nodeIds.add(node.id)) {
+        if (nodesById.put(node.id, node) != null) {
             throw SignalSpaceValidationException("duplicate node id: ${node.id}")
         }
         node.state.fields.forEach { field ->
@@ -240,6 +375,9 @@ public fun validateDocument(document: SignalSpaceDocument): SignalSpaceDocument 
                 )
             }
         }
+        node.stateChart?.let { validateStateChart(node.id, it) }
+        validatePorts(node)
+        validateIoBinding(node)
     }
 
     val edgeIds = mutableSetOf<String>()
@@ -247,9 +385,11 @@ public fun validateDocument(document: SignalSpaceDocument): SignalSpaceDocument 
         if (!edgeIds.add(edge.id)) {
             throw SignalSpaceValidationException("duplicate edge id: ${edge.id}")
         }
-        if (edge.fromNode !in nodeIds || edge.toNode !in nodeIds) {
-            throw SignalSpaceValidationException("edge has unknown endpoint: ${edge.id}")
-        }
+        val fromNode = nodesById[edge.fromNode]
+            ?: throw SignalSpaceValidationException("edge has unknown endpoint: ${edge.id}")
+        val toNode = nodesById[edge.toNode]
+            ?: throw SignalSpaceValidationException("edge has unknown endpoint: ${edge.id}")
+        validateEdgePorts(edge, fromNode, toNode)
     }
 
     return document
@@ -259,3 +399,78 @@ private fun grantsDirectAuthority(node: SignalNode, intent: SurfaceIntent): Bool
     node.authority.default == AuthorityLevel.Direct ||
         node.authority.byIntent[intent.type] == AuthorityLevel.Direct ||
         node.decision?.authority == AuthorityLevel.Direct
+
+private fun validateStateChart(nodeId: String, chart: StateChart) {
+    if (chart.states.isEmpty()) {
+        throw SignalSpaceValidationException("state_chart has no states: $nodeId")
+    }
+    if (chart.initial !in chart.states) {
+        throw SignalSpaceValidationException("state_chart initial state not in states: $nodeId")
+    }
+    if (chart.current != null && chart.current !in chart.states) {
+        throw SignalSpaceValidationException("state_chart current state not in states: $nodeId")
+    }
+    chart.transitions.forEach { transition ->
+        if (transition.from !in chart.states) {
+            throw SignalSpaceValidationException("state_chart transition 'from' not in states: $nodeId")
+        }
+        if (transition.to !in chart.states) {
+            throw SignalSpaceValidationException("state_chart transition 'to' not in states: $nodeId")
+        }
+    }
+}
+
+private fun validatePorts(node: SignalNode) {
+    val seen = mutableSetOf<String>()
+    for (port in node.ports) {
+        if (!seen.add(port.id)) {
+            throw SignalSpaceValidationException("duplicate port id: ${port.id} on node ${node.id}")
+        }
+    }
+}
+
+private fun validateIoBinding(node: SignalNode) {
+    val binding = node.ioBinding ?: return
+    when (binding.direction) {
+        IoDirection.Ingress -> {
+            if (node.family != NodeFamily.Source) {
+                throw SignalSpaceValidationException(
+                    "ingress io_binding only allowed on source nodes: ${node.id}",
+                )
+            }
+        }
+        IoDirection.Egress -> {
+            if (node.family != NodeFamily.Gate && node.family != NodeFamily.Output) {
+                throw SignalSpaceValidationException(
+                    "egress io_binding only allowed on gate/output nodes: ${node.id}",
+                )
+            }
+            if (node.authority.default == AuthorityLevel.Direct) {
+                throw SignalSpaceValidationException(
+                    "egress io_binding cannot carry direct authority: ${node.id}",
+                )
+            }
+        }
+    }
+}
+
+private fun validateEdgePorts(edge: SignalEdge, fromNode: SignalNode, toNode: SignalNode) {
+    val fromPortId = edge.fromPort ?: return
+    val fromPort = fromNode.ports.firstOrNull { it.id == fromPortId }
+        ?: throw SignalSpaceValidationException("edge from_port not found on ${fromNode.id}: ${edge.id}")
+    val toPortId = edge.toPort
+        ?: throw SignalSpaceValidationException("edge names from_port but not to_port: ${edge.id}")
+    val toPort = toNode.ports.firstOrNull { it.id == toPortId }
+        ?: throw SignalSpaceValidationException("edge to_port not found on ${toNode.id}: ${edge.id}")
+    if (fromPort.direction != PortDirection.Out) {
+        throw SignalSpaceValidationException("edge from_port is not an output jack: ${edge.id}")
+    }
+    if (toPort.direction != PortDirection.In) {
+        throw SignalSpaceValidationException("edge to_port is not an input jack: ${edge.id}")
+    }
+    if (fromPort.dtype != toPort.dtype) {
+        throw SignalSpaceValidationException(
+            "edge port dtype mismatch (${fromPort.dtype} -> ${toPort.dtype}): ${edge.id}",
+        )
+    }
+}

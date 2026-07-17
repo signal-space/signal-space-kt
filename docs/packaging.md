@@ -7,7 +7,7 @@
 - Maven group: `io.github.signalspace`
 - artifact target: `signal-space-kt`
 - repository: `https://github.com/signal-space/signal-space-kt`
-- supported spec: `signal-space-spec` `0.1.0`
+- supported spec: `signal-space-spec` `0.4.0`
 - runtime dependency: `io.github.lazily:lazily-kt`
 
 The package is JVM-first. Move to Kotlin Multiplatform only after the serialized
