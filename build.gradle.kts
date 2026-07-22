@@ -12,7 +12,7 @@ repositories {
 
 dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
-    compileOnly("io.github.lazily:lazily-kt:0.30.0")
+    compileOnly("io.github.lazily:lazily-kt:0.36.0")
     testImplementation("org.jetbrains.kotlin:kotlin-test")
 }
 
